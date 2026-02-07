@@ -95,7 +95,55 @@
     const uiScore = document.getElementById('score-display');
     const uiGameOver = document.getElementById('game-over');
     const uiFinalScore = document.getElementById('final-score');
+    
+    // --- MOBILE TOUCH CONTROLS ---
+    let touchStartX = 0;
+    let touchStartY = 0;
+    const SWIPE_THRESHOLD = 30; // Minimum pixels to count as a swipe
 
+    function initTouchControls() {
+        const el = renderer.domElement;
+
+        el.addEventListener('touchstart', (e) => {
+            touchStartX = e.changedTouches[0].screenX;
+            touchStartY = e.changedTouches[0].screenY;
+        }, { passive: true });
+
+        el.addEventListener('touchend', (e) => {
+            if (isGameOver) return;
+
+            const touchEndX = e.changedTouches[0].screenX;
+            const touchEndY = e.changedTouches[0].screenY;
+            
+            const dx = touchEndX - touchStartX;
+            const dy = touchEndY - touchStartY;
+
+            // Determine if horizontal or vertical swipe is dominant
+            if (Math.abs(dx) > Math.abs(dy)) {
+                // Horizontal Swipe
+                if (Math.abs(dx) > SWIPE_THRESHOLD) {
+                    if (dx > 0) {
+                        player.currentLane = Math.min(player.currentLane + 1, 1);
+                    } else {
+                        player.currentLane = Math.max(player.currentLane - 1, -1);
+                    }
+                }
+            } else {
+                // Vertical Swipe
+                if (Math.abs(dy) > SWIPE_THRESHOLD) {
+                    if (dy < 0) { // Swiping UP is negative Y in screen coordinates
+                        player.jump();
+                    }
+                }
+            }
+        }, { passive: true });
+        
+        // Prevent scrolling/refreshing when swiping on the game
+        el.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+        }, { passive: false });
+    }
+    
     // --- TEXTURE UTILS ---
     function createFaceTexture() {
         const canvas = document.createElement('canvas');
@@ -437,6 +485,9 @@
             if(e.code==='Space'||e.code==='ArrowUp'||e.code==='KeyW') player.jump();
         });
 
+        // Mobile Listeners
+        initTouchControls();
+
         animate();
     }
 
@@ -484,4 +535,5 @@
     init();
 </script>
 </body>
+
 </html>
