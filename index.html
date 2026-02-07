@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Dango Dash - Shadows & Squish</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; display: block; }
+        
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            text-shadow: 2px 2px 0px #000;
+            pointer-events: none;
+            user-select: none;
+        }
+        h1 { margin: 0; font-size: 2rem; color: #FFD700; }
+        
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            display: none;
+            background: rgba(0,0,0,0.8);
+            padding: 40px;
+            border-radius: 20px;
+            border: 4px solid white;
+            color: white;
+            backdrop-filter: blur(5px);
+        }
+        button {
+            background: #ff6b6b;
+            border: none;
+            padding: 15px 30px;
+            color: white;
+            font-size: 1.2rem;
+            border-radius: 50px;
+            cursor: pointer;
+            margin-top: 20px;
+            font-weight: bold;
+            transition: transform 0.1s;
+            box-shadow: 0px 5px 0px #c92a2a;
+        }
+        button:hover { transform: scale(1.05); background: #ff5252; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <h1>DANGO DASH</h1>
+    <div id="score-display">Score: 0</div>
+</div>
+
+<div id="game-over">
+    <h2 style="font-size: 3rem; margin: 0 0 20px 0;">SPLAT!</h2>
+    <p id="final-score">Final Score: 0</p>
+    <button onclick="location.reload()">Re-Squish</button>
+</div>
+
+<div id="canvas-container"></div>
+
+<script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+    // --- CONFIGURATION ---
+    const CONFIG = {
+        LANE_WIDTH: 3.5,
+        SPEED_BASE: 18,
+        SPEED_MAX: 45,
+        GRAVITY: -50,
+        JUMP_FORCE: 16,
+        BOUNCE_FREQ: 0.6,
+        COLORS: {
+            DANGO: 0xffffff,
+            EARS: 0xffa0a0,
+            GROUND: 0x2C3E50,
+            GRID: 0x34495E,
+            OBSTACLE: 0xE74C3C,
+            COIN: 0xF1C40F
+        }
+    };
+
+    // --- GLOBALS ---
+    let scene, camera, renderer, dirLight;
+    let player, world;
+    let clock = new THREE.Clock();
+    let isGameOver = false;
+    let score = 0;
+    let speed = CONFIG.SPEED_BASE;
+
+    const uiScore = document.getElementById('score-display');
+    const uiGameOver = document.getElementById('game-over');
+    const uiFinalScore = document.getElementById('final-score');
+
+    // --- TEXTURE UTILS ---
+    function createFaceTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0,0,512,512);
+
+        // Eyes
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.arc(160, 230, 40, 0, Math.PI*2);
+        ctx.arc(352, 230, 40, 0, Math.PI*2);
+        ctx.fill();
+        
+        // Highlights
+        ctx.fillStyle = '#FFF';
+        ctx.beginPath();
+        ctx.arc(175, 220, 12, 0, Math.PI*2);
+        ctx.arc(367, 220, 12, 0, Math.PI*2);
+        ctx.fill();
+
+        // Cheeks
+        ctx.fillStyle = '#ffafaf';
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath();
+        ctx.ellipse(140, 280, 45, 25, 0, 0, Math.PI*2);
+        ctx.ellipse(372, 280, 45, 25, 0, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+
+        // Mouth
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 10;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(220, 290);
+        ctx.quadraticCurveTo(256, 320, 256, 290);
+        ctx.quadraticCurveTo(256, 320, 292, 290);
+        ctx.stroke();
+
+        return new THREE.CanvasTexture(canvas);
+    }
+
+    // --- PLAYER CLASS ---
+    class DangoPlayer {
+        constructor(scene) {
+            this.scene = scene;
+            this.currentLane = 0;
+            this.targetX = 0;
+            this.velocity = new THREE.Vector3();
+            this.isJumping = false;
+            this.groundY = 1.0;
+            this.runCycle = 0;
+
+            // Container (Physics Position)
+            this.container = new THREE.Group();
+            this.container.position.set(0, 1, 0);
+            
+            // Visual Pivot (Bouncing/Squishing)
+            this.meshGroup = new THREE.Group();
+            this.container.add(this.meshGroup);
+
+            // Body
+            const bodyGeo = new THREE.SphereGeometry(1, 32, 32);
+            const bodyMat = new THREE.MeshStandardMaterial({ 
+                map: createFaceTexture(),
+                color: 0xffffff,
+                roughness: 0.2,
+                metalness: 0.1
+            });
+            this.body = new THREE.Mesh(bodyGeo, bodyMat);
+            this.body.castShadow = true;   // <--- CASTS SHADOW
+            this.body.receiveShadow = true; // <--- SELF SHADOW
+            this.meshGroup.add(this.body);
+
+            // Ears
+            const earGeo = new THREE.ConeGeometry(0.35, 0.6, 16);
+            const earMat = new THREE.MeshStandardMaterial({ color: CONFIG.COLORS.EARS });
+            
+            const earL = new THREE.Mesh(earGeo, earMat);
+            earL.position.set(-0.5, 0.85, 0.2);
+            earL.rotation.set(-0.4, 0, 0.4);
+            earL.castShadow = true;
+            earL.receiveShadow = true;
+            
+            const earR = new THREE.Mesh(earGeo, earMat);
+            earR.position.set(0.5, 0.85, 0.2);
+            earR.rotation.set(-0.4, 0, -0.4);
+            earR.castShadow = true;
+            earR.receiveShadow = true;
+
+            this.body.add(earL);
+            this.body.add(earR);
+
+            scene.add(this.container);
+            
+            this.currentScale = new THREE.Vector3(1,1,1);
+        }
+
+        update(dt) {
+            // Horizontal Smoothing
+            this.targetX = this.currentLane * CONFIG.LANE_WIDTH;
+            this.container.position.x += (this.targetX - this.container.position.x) * 10 * dt;
+
+            // Gravity
+            this.velocity.y += CONFIG.GRAVITY * dt;
+            this.container.position.y += this.velocity.y * dt;
+
+            // Floor Collision
+            if (this.container.position.y <= this.groundY) {
+                this.container.position.y = this.groundY;
+                this.velocity.y = 0;
+                
+                if (this.isJumping) {
+                    // Landing Impact Squish
+                    this.currentScale.set(1.5, 0.5, 1.5); 
+                    this.isJumping = false;
+                }
+            }
+
+            // Rolling Rotation
+            this.body.rotation.x -= (speed * dt) * 0.4;
+
+            // --- BOUNCE & SQUISH LOGIC ---
+            this.runCycle += speed * dt * CONFIG.BOUNCE_FREQ;
+            
+            // Calculate base bounce (Sine Wave)
+            const bounceY = Math.abs(Math.sin(this.runCycle)) * 0.7;
+
+            // Deform Factors
+            let targetY = 1;
+            let targetXZ = 1;
+            let visualY = 0;
+
+            if (this.isJumping) {
+                // Air Stretch
+                const stretch = THREE.MathUtils.clamp(this.velocity.y * 0.04, -0.2, 0.4);
+                targetY = 1 + stretch;
+                targetXZ = 1 - (stretch * 0.5);
+                // Smooth visual Y back to 0 so physics controls height
+                visualY = THREE.MathUtils.lerp(this.meshGroup.position.y, 0, dt * 10);
+            } else {
+                // Ground Gallop
+                // Squish at bottom of sine wave (value near 0), stretch at top
+                const squishPhase = Math.sin(this.runCycle * 2 + Math.PI/2); 
+                const amount = squishPhase * 0.3;
+                
+                targetY = 1 + amount;
+                targetXZ = 1 - (amount * 0.5);
+                visualY = bounceY;
+            }
+
+            // Apply Smooth Scale
+            this.currentScale.x = THREE.MathUtils.lerp(this.currentScale.x, targetXZ, dt * 15);
+            this.currentScale.y = THREE.MathUtils.lerp(this.currentScale.y, targetY, dt * 15);
+            this.currentScale.z = THREE.MathUtils.lerp(this.currentScale.z, targetXZ, dt * 15);
+
+            this.meshGroup.scale.copy(this.currentScale);
+            this.meshGroup.position.y = visualY;
+
+            // Tilt
+            this.meshGroup.rotation.z = THREE.MathUtils.lerp(this.meshGroup.rotation.z, -this.currentLane * 0.4, dt * 8);
+        }
+
+        jump() {
+            if (!this.isJumping) {
+                this.velocity.y = CONFIG.JUMP_FORCE;
+                this.isJumping = true;
+                this.currentScale.set(0.7, 1.4, 0.7); // Takeoff stretch
+            }
+        }
+    }
+
+    // --- WORLD MANAGER ---
+    class WorldManager {
+        constructor(scene) {
+            this.scene = scene;
+            this.chunks = [];
+            this.obstacles = [];
+            this.coins = [];
+            this.chunkSize = 50;
+            this.nextZ = -10;
+            
+            // Materials
+            this.floorMat = new THREE.MeshStandardMaterial({ color: CONFIG.COLORS.GROUND, roughness: 0.8 });
+            this.obsMat = new THREE.MeshStandardMaterial({ color: CONFIG.COLORS.OBSTACLE });
+            this.coinMat = new THREE.MeshStandardMaterial({ color: CONFIG.COLORS.COIN, metalness: 0.7, roughness: 0.2 });
+
+            for(let i=0; i<5; i++) this.spawnChunk(i===0);
+        }
+
+        spawnChunk(safe) {
+            // Floor Plane
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, this.chunkSize), this.floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.set(0, 0, this.nextZ - this.chunkSize/2);
+            floor.receiveShadow = true; // <--- RECEIVES SHADOW
+            this.scene.add(floor);
+            this.chunks.push(floor);
+
+            // Grid Lines (Visual help)
+            const grid = new THREE.GridHelper(16, 4, CONFIG.COLORS.GRID, CONFIG.COLORS.GRID);
+            grid.rotation.x = Math.PI/2;
+            grid.position.z = 0.01;
+            floor.add(grid);
+
+            if (!safe) {
+                const count = Math.floor(Math.random() * 3) + 1;
+                for(let i=0; i<count; i++) {
+                    const lane = Math.floor(Math.random() * 3) - 1;
+                    const z = this.nextZ - Math.random() * this.chunkSize;
+                    
+                    if (Math.random() > 0.3) {
+                        // Spike
+                        const obs = new THREE.Mesh(new THREE.ConeGeometry(0.8, 1.5, 4), this.obsMat);
+                        obs.position.set(lane * CONFIG.LANE_WIDTH, 0.75, z);
+                        obs.castShadow = true; // <--- OBSTACLE SHADOW
+                        obs.receiveShadow = true;
+                        this.scene.add(obs);
+                        this.obstacles.push(obs);
+                    } else {
+                        // Coin
+                        const coin = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.15, 8, 16), this.coinMat);
+                        coin.position.set(lane * CONFIG.LANE_WIDTH, 1.5, z);
+                        coin.castShadow = true;
+                        this.scene.add(coin);
+                        this.coins.push(coin);
+                    }
+                }
+            }
+            this.nextZ -= this.chunkSize;
+        }
+
+        update(playerZ) {
+            const cullZ = playerZ + 30;
+            
+            // Cleanup
+            while(this.chunks.length > 0 && this.chunks[0].position.z > cullZ) {
+                this.scene.remove(this.chunks.shift());
+            }
+            this.obstacles = this.obstacles.filter(o => {
+                if (o.position.z > cullZ) { this.scene.remove(o); return false; }
+                return true;
+            });
+            this.coins = this.coins.filter(c => {
+                c.rotation.y += 0.05;
+                if (c.position.z > cullZ) { this.scene.remove(c); return false; }
+                return true;
+            });
+
+            // Spawn
+            if (this.nextZ > playerZ - 200) this.spawnChunk(false);
+        }
+        
+        checkCollisions(box) {
+            // Shrink player box for leniency
+            const hitBox = box.clone();
+            hitBox.expandByScalar(-0.3);
+
+            for(const o of this.obstacles) {
+                const oBox = new THREE.Box3().setFromObject(o);
+                oBox.expandByScalar(-0.2);
+                if (hitBox.intersectsBox(oBox)) return true;
+            }
+            
+            for(let i=this.coins.length-1; i>=0; i--) {
+                const cBox = new THREE.Box3().setFromObject(this.coins[i]);
+                if (hitBox.intersectsBox(cBox)) {
+                    this.scene.remove(this.coins[i]);
+                    this.coins.splice(i,1);
+                    score += 100;
+                    uiScore.innerText = "Score: " + Math.floor(score);
+                    player.currentScale.set(1.4, 0.6, 1.4); // Happy squash
+                }
+            }
+            return false;
+        }
+    }
+
+    // --- SETUP ---
+    function init() {
+        // Scene
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 20, 80);
+
+        // Camera
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 150);
+        camera.position.set(0, 7, 10);
+
+        // Renderer (SHADOWS ENABLED HERE)
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true; 
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Softer edges
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // Lights
+        const ambi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.5);
+        scene.add(ambi);
+
+        // THE SUN (Directional Light)
+        dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+        dirLight.position.set(10, 20, 10);
+        dirLight.castShadow = true;
+        
+        // Optimize Shadow Properties
+        dirLight.shadow.mapSize.width = 2048; // High res
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 100;
+        
+        // Tight bounds for sharper shadows
+        dirLight.shadow.camera.left = -15;
+        dirLight.shadow.camera.right = 15;
+        dirLight.shadow.camera.top = 20;
+        dirLight.shadow.camera.bottom = -20;
+        
+        // Important: Add target to scene so we can move it
+        scene.add(dirLight);
+        scene.add(dirLight.target);
+
+        // Objects
+        player = new DangoPlayer(scene);
+        world = new WorldManager(scene);
+
+        // Events
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth/window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        window.addEventListener('keydown', e => {
+            if(isGameOver) return;
+            if(e.code==='ArrowLeft'||e.code==='KeyA') player.currentLane = Math.max(player.currentLane-1, -1);
+            if(e.code==='ArrowRight'||e.code==='KeyD') player.currentLane = Math.min(player.currentLane+1, 1);
+            if(e.code==='Space'||e.code==='ArrowUp'||e.code==='KeyW') player.jump();
+        });
+
+        animate();
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        
+        const dt = Math.min(clock.getDelta(), 0.1);
+
+        if (!isGameOver) {
+            speed = Math.min(speed + dt * 0.5, CONFIG.SPEED_MAX);
+            
+            // Move Player Container
+            player.container.position.z -= speed * dt;
+            
+            // --- LIGHT FOLLOW LOGIC ---
+            // Move the sun along with the player so shadows never disappear
+            dirLight.position.z = player.container.position.z + 10;
+            dirLight.target.position.z = player.container.position.z - 5;
+            dirLight.target.updateMatrixWorld();
+
+            // Camera Follow
+            camera.position.z = player.container.position.z + 12;
+            camera.position.x += (player.container.position.x * 0.5 - camera.position.x) * dt * 4;
+            camera.lookAt(player.container.position.x * 0.2, 2, player.container.position.z - 10);
+
+            // Logic
+            player.update(dt);
+            world.update(player.container.position.z);
+            
+            score += speed * dt * 0.1;
+            uiScore.innerText = "Score: " + Math.floor(score);
+
+            if(world.checkCollisions(new THREE.Box3().setFromObject(player.body))) {
+                isGameOver = true;
+                uiGameOver.style.display = 'block';
+                uiFinalScore.innerText = "Score: " + Math.floor(score);
+                player.currentScale.set(2, 0.05, 2);
+                player.meshGroup.scale.copy(player.currentScale);
+            }
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    init();
+</script>
+</body>
+</html>
